@@ -27,7 +27,9 @@ const SSH_SSL_PORT = process.env.SSH_SSL_PORT || "2443";
 const SSH_LIMIT_IP = process.env.SSH_LIMIT_IP || "2";
 const DATA_DIR = process.env.DATA_DIR || "/data";
 const USERS_FILE = `${DATA_DIR}/users.txt`;
-const ADMIN_PASS = process.env.ADMIN_PASS || process.env.SSH_PASSWORD || "vortex123";
+// ponytail: fail closed when no password is supplied; set ADMIN_PASS in Railway Variables.
+const ADMIN_PASS = process.env.ADMIN_PASS || "";
+if (!ADMIN_PASS) console.error("[VORTEX] ADMIN_PASS is empty: /api/users is disabled");
 const WS_READY_STATE_OPEN = 1;
 const PROTOCOL_TROJAN = "trojan";
 const PROTOCOL_VLESS = "vless";
@@ -103,7 +105,9 @@ function writeUsers(users) {
 }
 
 function requireAdmin(req) {
-  return true;
+  if (!ADMIN_PASS) return false;
+  const provided = String(req.headers["x-admin-pass"] || "");
+  return provided === ADMIN_PASS;
 }
 
 function requireDeleteAdmin(req) {
@@ -199,7 +203,7 @@ class VortexCore {
     }
 
     if (pathname === "/api/users") {
-      if (!requireAdmin(req)) return json(res, 401, { ok: false, error: "Unauthorized. Isi ADMIN_PASS yang benar." });
+      if (!requireAdmin(req)) return json(res, 401, { ok: false, error: "Unauthorized: isi ADMIN_PASS" });
       if (req.method === "GET") return json(res, 200, { ok: true, users: readUsers().map(u => ({ username: u.username, password: u.password, expired: u.expired, active: u.active })) });
       if (req.method === "POST") {
         const body = JSON.parse((await readBody(req)) || "{}");
@@ -375,8 +379,7 @@ class VortexCore {
   const $ = (id) => document.getElementById(id);
   const els = {
     uptime: $('uptime'), rx: $('rx'), tx: $('tx'), clients: $('clients'), statusPill: $('statusPill'),
-    config: $('config'), sshOutput: $('sshOutput'), adminPass: null, sshUser: $('sshUser'), sshPass: $('sshPass'), sshDays: $('sshDays'),
-    genAdminPass: null, genSshUser: null,
+    config: $('config'), sshOutput: $('sshOutput'), sshUser: $('sshUser'), sshPass: $('sshPass'), sshDays: $('sshDays'),
     usersBox: $('usersBox'), toast: $('toast')
   };
   function showToast(msg){ els.toast.textContent = msg; els.toast.classList.add('show'); clearTimeout(showToast.t); showToast.t=setTimeout(()=>els.toast.classList.remove('show'),2200); }
@@ -498,8 +501,13 @@ class VortexCore {
     els.config.textContent=out || 'Tipe config tidak dikenal.';
     copyText(out).catch(()=>{});
   }
+  function getAdminPass(){
+    let v = sessionStorage.getItem('vortex_admin_pass') || '';
+    if (!v) { v = prompt('Masukkan ADMIN_PASS dashboard:'); if (v) sessionStorage.setItem('vortex_admin_pass', v); }
+    return v || '';
+  }
   async function api(path,opt={}){
-    opt.headers = Object.assign({}, opt.headers || {}, {'Content-Type':'application/json'});
+    opt.headers = Object.assign({}, opt.headers || {}, {'Content-Type':'application/json','X-Admin-Pass':getAdminPass()});
     const r = await fetch(path,opt); let j={};
     try { j = await r.json(); } catch(e) {}
     if(!r.ok) throw new Error(j.error || 'Request gagal');
@@ -517,7 +525,7 @@ class VortexCore {
   }
   async function delUser(username){
     if(!confirm('Hapus user "'+username+'"? Aksi ini permanen.')) return;
-    const adminPass = prompt('Masukkan ADMIN_PASS untuk konfirmasi hapus user "'+username+'":');
+    const adminPass = getAdminPass();
     if(!adminPass) return showToast('Hapus dibatalkan.');
     try{
       await fetch('/api/users?username='+encodeURIComponent(username),{
